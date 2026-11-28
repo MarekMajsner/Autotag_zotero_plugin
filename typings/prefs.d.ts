@@ -20,6 +20,7 @@ declare namespace _ZoteroTypes {
       "customModel.deepseek": string;
       "baseURL.openrouter": string;
       "customModel.openrouter": string;
+      "baseURL.local": string;
     };
   }
 }

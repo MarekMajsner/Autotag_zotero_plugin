@@ -16,3 +16,5 @@ pref("customModel.deepseek", "");
 
 pref("baseURL.openrouter", "");
 pref("customModel.openrouter", "");
+
+pref("baseURL.local", "");

@@ -50,6 +50,7 @@ const PREF_MODEL_LOCAL = `${PREF_BRANCH}model.local`;
 const PREF_BASE_URL_OPENAI = `${PREF_BRANCH}baseURL.openai`;
 const PREF_BASE_URL_DEEPSEEK = `${PREF_BRANCH}baseURL.deepseek`;
 const PREF_BASE_URL_OPENROUTER = `${PREF_BRANCH}baseURL.openrouter`;
+const PREF_BASE_URL_LOCAL = `${PREF_BRANCH}baseURL.local`;
 
 // Custom model IDs
 const PREF_CUSTOM_MODEL_OPENAI = `${PREF_BRANCH}customModel.openai`;
@@ -197,6 +198,8 @@ function getBaseUrlPref(provider: string): string {
       return PREF_BASE_URL_DEEPSEEK;
     case "openrouter":
       return PREF_BASE_URL_OPENROUTER;
+    case "local":
+      return PREF_BASE_URL_LOCAL;
     case "openai":
     default:
       return PREF_BASE_URL_OPENAI;
@@ -266,8 +269,42 @@ export function setModelForProvider(provider: string, model: string): void {
 // Custom base URL access
 // =========================
 
+export function normalizeOllamaBaseUrl(input: string): string {
+  const trimmed = String(input || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Handle IPv6 like [::1]:11434 or [::1]
+  if (trimmed.startsWith("[")) {
+    const hasPort = /\]:\d+(\/.*)?$/.test(trimmed);
+    return hasPort ? `http://${trimmed}` : `http://${trimmed}:11434`;
+  }
+
+  // Handle host:port (with optional path)
+  if (/^[^/:]+:\d+(\/.*)?$/.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+
+  // Handle bare host/IP without port or path (e.g., 192.168.1.100)
+  if (!trimmed.includes("/") && !trimmed.includes(":")) {
+    return `http://${trimmed}:11434`;
+  }
+
+  return `http://${trimmed}`;
+}
+
 export function getBaseUrlForProvider(provider: string): string {
-  if (provider !== "openai" && provider !== "deepseek" && provider !== "openrouter") return "";
+  if (
+    provider !== "openai" &&
+    provider !== "deepseek" &&
+    provider !== "openrouter" &&
+    provider !== "local"
+  ) {
+    return "";
+  }
 
   const prefKey = getBaseUrlPref(provider);
   try {
@@ -279,7 +316,14 @@ export function getBaseUrlForProvider(provider: string): string {
 }
 
 export function setBaseUrlForProvider(provider: string, value: string): void {
-  if (provider !== "openai" && provider !== "deepseek" && provider !== "openrouter") return;
+  if (
+    provider !== "openai" &&
+    provider !== "deepseek" &&
+    provider !== "openrouter" &&
+    provider !== "local"
+  ) {
+    return;
+  }
 
   const prefKey = getBaseUrlPref(provider);
   Zotero.Prefs.set(prefKey, value, true);
@@ -606,6 +650,29 @@ export function openAutotagSettings(win: _ZoteroTypes.MainWindow): void {
     } else {
       setBaseUrlForProvider(provider, "");
     }
+  } else if (provider === "local") {
+    const defaultOllamaUrl = "http://127.0.0.1:11434";
+    const savedOllamaUrl = getBaseUrlForProvider("local").trim();
+
+    const rawOllamaUrl = promptDialog(
+      win,
+      "Autotag settings",
+      "Enter the Ollama server IP or URL (default: http://127.0.0.1:11434):\n\n" +
+        "Examples:\n" +
+        "- 192.168.1.100\n" +
+        "- 192.168.1.100:11434\n" +
+        "- http://192.168.1.100:11434\n\n" +
+        "Leave empty to use the local default.",
+      savedOllamaUrl || defaultOllamaUrl,
+    );
+    if (rawOllamaUrl == null) return;
+
+    const normalized = normalizeOllamaBaseUrl(rawOllamaUrl);
+    if (!normalized || normalized === defaultOllamaUrl) {
+      setBaseUrlForProvider("local", "");
+    } else {
+      setBaseUrlForProvider("local", normalized);
+    }
   }
 
   // ---------- Model selection ----------
@@ -876,8 +943,14 @@ export function openAutotagSettings(win: _ZoteroTypes.MainWindow): void {
     : "disabled";
 
   const baseUrlSummary =
-    provider === "openai" || provider === "deepseek" || provider === "openrouter"
-      ? getBaseUrlForProvider(provider).trim() || "(default)"
+    provider === "openai" ||
+    provider === "deepseek" ||
+    provider === "openrouter" ||
+    provider === "local"
+      ? getBaseUrlForProvider(provider).trim() ||
+        (provider === "local"
+          ? "(default: http://127.0.0.1:11434)"
+          : "(default)")
       : "(not applicable)";
 
   const customModelSummary =

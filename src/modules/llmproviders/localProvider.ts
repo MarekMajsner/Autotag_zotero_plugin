@@ -1,15 +1,18 @@
 // src/modules/llmProviders/localProvider.ts
 
 import type { LLMProvider } from "./LLMProvider";
-import { getModelForProvider } from "../autotagPrefs";
+import {
+  getBaseUrlForProvider,
+  getModelForProvider,
+  normalizeOllamaBaseUrl,
+} from "../autotagPrefs";
 
 declare const Zotero: _ZoteroTypes.Zotero;
 
-async function detectOllamaBase(): Promise<string | null> {
-  const candidateBases = [
-    "http://127.0.0.1:11434",
-    "http://localhost:11434",
-  ];
+async function detectOllamaBase(customBase?: string): Promise<string | null> {
+  const candidateBases = customBase
+    ? [customBase]
+    : ["http://127.0.0.1:11434", "http://localhost:11434"];
 
   for (const base of candidateBases) {
     try {
@@ -17,6 +20,7 @@ async function detectOllamaBase(): Promise<string | null> {
         headers: {
           Accept: "application/json",
         },
+        timeout: 10000,
       });
       return base;
     } catch {
@@ -221,10 +225,14 @@ export const LocalProvider: LLMProvider = {
       );
     }
 
-    const base = await detectOllamaBase();
+    const configuredBase = normalizeOllamaBaseUrl(
+      getBaseUrlForProvider("local"),
+    );
+    const base = await detectOllamaBase(configuredBase);
     if (!base) {
+      const target = configuredBase || "http://127.0.0.1:11434";
       throw new Error(
-        "Cannot connect to local model server. Make sure Ollama is running."
+        `Cannot connect to Ollama server at ${target}. Make sure Ollama is running and reachable at that address.`
       );
     }
 
