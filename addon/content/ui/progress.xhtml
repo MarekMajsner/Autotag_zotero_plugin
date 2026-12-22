@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Autotag Progress</title>
+    <link rel="stylesheet" href="chrome://autotag/content/ui/dialogs.css" />
+    <script src="chrome://autotag/content/ui/dialogBootstrap.js"></script>
+  </head>
+  <body>
+    <div class="at-shell">
+      <header class="at-header">
+        <div class="at-header-brand">
+          <img
+            class="at-brand-icon"
+            src="chrome://autotag/content/icons/Jesse.png"
+            alt="Autotag"
+          />
+          <div>
+            <h1 class="at-title">Autotagging Papers</h1>
+            <p id="at-progress-subtitle" class="at-subtitle"></p>
+          </div>
+        </div>
+        <div class="at-header-badges">
+          <span id="at-progress-badge" class="at-badge at-badge-accent"></span>
+        </div>
+      </header>
+
+      <main class="at-progress-body">
+        <div id="at-progress-working">
+          <div class="at-progress-meta">
+            <span id="at-progress-stage" class="at-progress-stage">
+              Starting...
+            </span>
+            <span id="at-progress-timer" class="at-progress-timer">00:00</span>
+          </div>
+          <div
+            id="at-progress-detail"
+            class="at-progress-detail"
+            style="margin: 4px 0 10px 0;"
+          ></div>
+          <div id="at-progress-track" class="at-progress-track is-indeterminate">
+            <div id="at-progress-fill" class="at-progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="at-error-box" class="at-error-box">
+          <div id="at-error-title" class="at-error-title">Autotag Failed</div>
+          <div id="at-error-message" class="at-error-message"></div>
+        </div>
+      </main>
+
+      <footer class="at-footer">
+        <div id="at-progress-footer-hint" class="at-footer-status">
+          You can keep browsing Zotero while Autotag runs.
+        </div>
+        <div class="at-footer-actions">
+          <button
+            id="at-progress-settings-btn"
+            type="button"
+            class="at-btn is-hidden"
+          >
+            Open Settings
+          </button>
+          <button id="at-progress-cancel-btn" type="button" class="at-btn">
+            Cancel
+          </button>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

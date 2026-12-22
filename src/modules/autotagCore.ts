@@ -1,20 +1,38 @@
 // src/modules/autotagCore.ts
 
-// Global Zotero object
 declare const Zotero: _ZoteroTypes.Zotero;
-// In Zotero/Firefox chrome contexts this exists, but TS may not know it
-declare const ChromeUtils: any;
 
-import type { ItemMetadata } from "./autotagMenu";
 import {
-  Services as PrefsServices,
-  getSeedKeywords,
-  getModelForProvider,
+  getActiveModelDisplay,
   getCustomModelForProvider,
   getFinalPrompt,
+  getModelForProvider,
   getPromptContentOptions,
+  getProviderConfig,
+  getSeedKeywords,
 } from "./autotagPrefs";
 import { getLLMProvider } from "./llmproviders";
+import { resolveParentWindow } from "./ui/dialogWindow";
+import { openProgressDialog } from "./ui/progressDialog";
+import {
+  type ApplyItemOutcome,
+  type ApplySelection,
+  type ApplyTagsReport,
+  type ResultsRowInput,
+  openResultsDialog,
+} from "./ui/resultsDialog";
+
+export type ItemMetadata = {
+  key: string;
+  itemType: string;
+  title: string;
+  abstract: string;
+  publicationTitle: string;
+  date: string;
+  creators: string[];
+  tags: string[];
+  pdfText?: string;
+};
 
 type LLMItemTags = {
   key: string;
@@ -29,39 +47,8 @@ type LLMTagResult = {
    Utilities
    ========================= */
 
-function resolveMainWindow(
-  win?: _ZoteroTypes.MainWindow,
-): _ZoteroTypes.MainWindow {
-  const pane = (Zotero as any).getActiveZoteroPane?.();
-  const w =
-    win ||
-    pane?.document?.defaultView ||
-    (Zotero as any).getMainWindow?.() ||
-    (Zotero as any).mainWindow;
-
-  if (!w) {
-    throw new Error("Autotag: Unable to resolve Zotero main window.");
-  }
-  return w as _ZoteroTypes.MainWindow;
-}
-
-function resolveServices(): any | undefined {
-  const zServices = (Zotero as any)?.Services;
-  if (zServices) return zServices;
-
-  if (PrefsServices) return PrefsServices as any;
-
-  try {
-    if (typeof ChromeUtils !== "undefined" && ChromeUtils?.importESModule) {
-      const mod = ChromeUtils.importESModule(
-        "resource://gre/modules/Services.sys.mjs",
-      );
-      return mod?.Services || mod?.default || mod;
-    }
-  } catch {
-    // ignore
-  }
-  return undefined;
+function debug(msg: string): void {
+  (Zotero as any).debug?.(msg);
 }
 
 function nonEmptyString(value: unknown): string {
@@ -92,6 +79,139 @@ function maybeAddMultilineBlock(
 }
 
 /**
+ * Best-effort cleanup for extracted attachment text.
+ */
+function normalizeExtractedText(text: string): string {
+  return String(text || "")
+    .split("\x00")
+    .join(" ")
+    .replace(/\r/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Truncate extracted text according to current settings.
+ */
+function truncatePdfText(text: string): string {
+  const options = getPromptContentOptions();
+  const cleaned = normalizeExtractedText(text);
+
+  if (!cleaned) return "";
+
+  if (options.pdfTextMode === "full_text") {
+    return cleaned;
+  }
+
+  const limit =
+    Number.isFinite(options.pdfTextCharLimit) && options.pdfTextCharLimit > 0
+      ? Math.floor(options.pdfTextCharLimit)
+      : 4000;
+
+  if (cleaned.length <= limit) return cleaned;
+  return cleaned.slice(0, limit).trim();
+}
+
+/**
+ * Try to get extracted text from the first suitable PDF/HTML attachment.
+ */
+async function getExtractedAttachmentTextForItem(item: any): Promise<string> {
+  try {
+    if (item?.isAttachment?.()) {
+      const contentType = String(item.attachmentContentType || "").toLowerCase();
+      if (contentType === "application/pdf" || contentType === "text/html") {
+        const text = await item.attachmentText;
+        return truncatePdfText(String(text || ""));
+      }
+      return "";
+    }
+
+    if (!item?.isRegularItem?.()) {
+      return "";
+    }
+
+    const attachmentIDs = item.getAttachments?.() || [];
+    if (!attachmentIDs.length) return "";
+
+    const attachments = attachmentIDs
+      .map((id: number) => {
+        try {
+          return Zotero.Items.get(id);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+
+    if (!attachments.length) return "";
+
+    const importedPdf = attachments.find((att: any) => {
+      const ct = String(att?.attachmentContentType || "").toLowerCase();
+      return ct === "application/pdf" && !!att?.isImportedAttachment?.();
+    });
+
+    const anyPdf = attachments.find((att: any) => {
+      const ct = String(att?.attachmentContentType || "").toLowerCase();
+      return ct === "application/pdf";
+    });
+
+    const htmlAttachment = attachments.find((att: any) => {
+      const ct = String(att?.attachmentContentType || "").toLowerCase();
+      return ct === "text/html";
+    });
+
+    const chosen = importedPdf || anyPdf || htmlAttachment;
+    if (!chosen) return "";
+
+    try {
+      const text = await chosen.attachmentText;
+      return truncatePdfText(String(text || ""));
+    } catch (e) {
+      debug(
+        `Autotag: failed to read attachment text for item ${item.key}: ${String(e)}`,
+      );
+      return "";
+    }
+  } catch (e) {
+    debug(
+      `Autotag: getExtractedAttachmentTextForItem failed for ${item?.key || "[unknown]"}: ${String(e)}`,
+    );
+    return "";
+  }
+}
+
+/**
+ * Convert a Zotero item into an ItemMetadata structure.
+ */
+export async function getItemMetadata(item: any): Promise<ItemMetadata> {
+  const creators = (item.getCreators?.() || []).map((c: any) => {
+    if (c.lastName && c.firstName) return `${c.lastName}, ${c.firstName}`;
+    return c.name || c.lastName || "[unknown creator]";
+  });
+
+  const tags = (item.getTags?.() || []).map((t: any) => String(t.tag));
+  const options = getPromptContentOptions();
+
+  let pdfText = "";
+  if (options.includePdfText) {
+    pdfText = await getExtractedAttachmentTextForItem(item);
+  }
+
+  return {
+    key: String(item.key || ""),
+    itemType: String(item.itemType || ""),
+    title: String(item.getField?.("title") || ""),
+    abstract: String(item.getField?.("abstractNote") || ""),
+    publicationTitle: String(item.getField?.("publicationTitle") || ""),
+    date: String(item.getField?.("date") || ""),
+    creators,
+    tags,
+    pdfText: pdfText || "",
+  };
+}
+
+/**
  * Make model output more tolerant before JSON.parse():
  * - strips ```json ... ``` or ``` ... ``` fences
  * - strips a leading standalone "json" line
@@ -119,20 +239,21 @@ function buildPromptFromItems(items: ItemMetadata[]): string {
   const seedKeywords = (getSeedKeywords() || "").trim();
   const contentOptions = getPromptContentOptions();
 
-  const rawJsonInstruction = `
-Return only raw JSON.
-Do not wrap the JSON in Markdown, code fences, or explanatory text.
-`.trim();
+  const alreadySpecifiesRawJson = /return\s+only\s+raw,?\s+valid\s+json/i.test(
+    basePrompt,
+  );
+  const rawJsonInstruction = alreadySpecifiesRawJson
+    ? ""
+    : `\n\nReturn only raw JSON.\nDo not wrap the JSON in Markdown, code fences, or explanatory text.`;
 
   const seedsBlock = seedKeywords
     ? `
 
-The user has provided the following preferred tag vocabulary:
+The user has provided the following additional preferred tag vocabulary:
 seed_keywords = [${seedKeywords}]
 
 - Prefer using these tags when they clearly apply
-- Do not force them if irrelevant
-`
+- Do not force them if irrelevant`
     : "";
 
   const itemsBlock = items
@@ -189,16 +310,11 @@ seed_keywords = [${seedKeywords}]
     })
     .join("\n\n---\n\n");
 
-  return `
-${basePrompt}
-
-${rawJsonInstruction}
-${seedsBlock}
+  return `${basePrompt}${rawJsonInstruction}${seedsBlock}
 
 === PAPERS ===
 
-${itemsBlock}
-`.trim();
+${itemsBlock}`.trim();
 }
 
 /* =========================
@@ -218,30 +334,28 @@ async function callLLMForTags(
 
   try {
     content = await provider.generateTags(prompt);
-    (Zotero as any).debug?.(
+    debug(
       `Autotag raw response from ${provider.name} (${model}):\n${content}`,
     );
   } catch (e: any) {
     const msg = e instanceof Error ? e.message || String(e) : String(e);
 
-    (Zotero as any).debug?.(
-      `Autotag provider error from ${provider.name} (${model}): ${msg}`,
-    );
+    debug(`Autotag provider error from ${provider.name} (${model}): ${msg}`);
 
     if (msg.includes("API version") && msg.includes("not supported")) {
       const match = msg.match(/API version ([a-zA-Z0-9.-]+)/);
       const apiVersion = match ? match[1] : "your current API version";
       throw new Error(
         `This model is not supported by the current API version (${apiVersion}).\n\n` +
-        "Please select a different model in Autotag settings.",
+          "Please select a different model in Autotag settings.",
       );
     }
 
     if (msg.includes("404") && msg.toLowerCase().includes("not found")) {
       throw new Error(
         "This model is not available anymore according to the provider.\n\n" +
-        "Please select another model in Autotag settings.\n\n" +
-        "Note: If you're using local model, the model you're calling might not be installed. ",
+          "Please select another model in Autotag settings.\n\n" +
+          "Note: If you're using a local model, make sure the model is installed in Ollama.",
       );
     }
 
@@ -251,21 +365,21 @@ async function callLLMForTags(
   let parsed: any;
   try {
     const sanitized = sanitizeLLMJsonResponse(content);
-    (Zotero as any).debug?.(
+    debug(
       `Autotag sanitized response from ${provider.name} (${model}):\n${sanitized}`,
     );
     parsed = JSON.parse(sanitized);
   } catch {
     throw new Error(
       `Invalid JSON returned by ${provider.name} (${model}).\n\n` +
-      `First 1000 chars of raw response:\n${content.substring(0, 1000)}`,
+        `First 1000 chars of raw response:\n${content.substring(0, 1000)}`,
     );
   }
 
   if (!parsed?.items || !Array.isArray(parsed.items)) {
     throw new Error(
       `LLM JSON missing items array (${provider.name}, ${model}).\n\n` +
-      `Returned JSON:\n${JSON.stringify(parsed, null, 2).substring(0, 1000)}`,
+        `Returned JSON:\n${JSON.stringify(parsed, null, 2).substring(0, 1000)}`,
     );
   }
 
@@ -294,184 +408,281 @@ async function callLLMForTags(
 }
 
 /* =========================
-   Preview dialog
-   ========================= */
-
-function promptEditTags(
-  winIn: _ZoteroTypes.MainWindow | undefined,
-  title: string,
-  message: string,
-  initial: string,
-): string | null {
-  const win = resolveMainWindow(winIn);
-  const S = resolveServices();
-
-  if (S?.prompt?.prompt) {
-    const input: any = { value: initial };
-    const ok = S.prompt.prompt(win, title, message, input, null, {});
-    return ok ? String(input.value ?? "") : null;
-  }
-
-  const w: any = win as any;
-  if (typeof w.prompt === "function") {
-    const raw = w.prompt(`${title}\n\n${message}`, initial);
-    return raw == null ? null : String(raw);
-  }
-
-  (Zotero as any).debug?.(
-    "Autotag: No available prompt implementation (Services.prompt.prompt missing and win.prompt not a function).",
-  );
-  return null;
-}
-
-function previewAndEditTags(
-  result: LLMTagResult,
-  items: ItemMetadata[],
-  win: _ZoteroTypes.MainWindow | undefined,
-): LLMTagResult {
-  const itemMap = new Map<string, ItemMetadata>();
-  for (const item of items || []) {
-    if (item?.key) itemMap.set(item.key, item);
-  }
-
-  const edited: LLMItemTags[] = [];
-
-  for (const entry of result?.items || []) {
-    if (!entry?.key) continue;
-
-    const title = itemMap.get(entry.key)?.title || "[unknown title]";
-    const current = Array.isArray(entry.tags) ? entry.tags : [];
-    const initial = current.join(", ");
-
-    const raw = promptEditTags(
-      win,
-      "Autotag preview",
-      `Title:\n${title}\n\nEdit tags as a comma-separated list:`,
-      initial,
-    );
-
-    if (raw == null) {
-      edited.push({ key: entry.key, tags: current });
-      continue;
-    }
-
-    const newTags = String(raw)
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-
-    edited.push({ key: entry.key, tags: newTags });
-  }
-
-  return { items: edited };
-}
-
-/* =========================
    Apply tags
    ========================= */
 
-async function applyTagsToZotero(result: LLMTagResult): Promise<number> {
-  const pane = (Zotero as any).getActiveZoteroPane?.();
-  if (!pane) throw new Error("No active Zotero pane.");
-
-  const selectedItems = pane.getSelectedItems?.() || [];
-  if (!selectedItems.length) throw new Error("No items selected.");
-
-  const tagMap = new Map<string, string[]>();
-  for (const entry of result.items || []) {
-    if (!entry?.key) continue;
-    tagMap.set(entry.key, Array.isArray(entry.tags) ? entry.tags : []);
+async function applyReviewedTagsToZotero(
+  selections: ApplySelection[],
+  capturedItems: Map<string, any>,
+  allMetadata: ItemMetadata[],
+): Promise<ApplyTagsReport> {
+  const selectionMap = new Map<string, string[]>();
+  for (const sel of selections) {
+    if (sel?.key) {
+      selectionMap.set(sel.key, Array.isArray(sel.tags) ? sel.tags : []);
+    }
   }
 
-  let taggedCount = 0;
+  const outcomes: Record<string, ApplyItemOutcome> = {};
+  let updatedItemsCount = 0;
+  let totalAddedTagsCount = 0;
+  let skippedItemsCount = 0;
+  let errorItemsCount = 0;
 
-  for (const item of selectedItems as any[]) {
-    const tags = tagMap.get(item.key);
-    if (!tags?.length) {
-      (Zotero as any).debug?.(`Autotag: no tags for selected item ${item.key}`);
+  for (const meta of allMetadata) {
+    const key = meta.key;
+    if (!selectionMap.has(key)) {
+      outcomes[key] = { key, status: "skipped", addedTags: [] };
+      skippedItemsCount++;
       continue;
     }
 
-    const existingTags = (item.getTags?.() || []).map((t: any) => String(t.tag));
-    const existing = new Set(existingTags.map((t: string) => t.toLowerCase()));
-
-    let changed = false;
-
-    for (const tag of tags) {
-      if (!tag) continue;
-      const tLower = tag.toLowerCase();
-      if (!existing.has(tLower)) {
-        item.addTag(tag);
-        existing.add(tLower);
-        changed = true;
-      }
+    const item = capturedItems.get(key);
+    if (!item) {
+      outcomes[key] = {
+        key,
+        status: "error",
+        addedTags: [],
+        errorMessage: "Item reference unavailable",
+      };
+      errorItemsCount++;
+      continue;
     }
 
-    (Zotero as any).debug?.(
-      `Autotag item ${item.key}: proposed=${JSON.stringify(tags)} existing=${JSON.stringify(existingTags)} changed=${changed}`,
+    const proposed = selectionMap.get(key) || [];
+    const existingTags = (item.getTags?.() || []).map((t: any) =>
+      String(t.tag),
+    );
+    const existingLower = new Set(
+      existingTags.map((t: string) => t.toLowerCase()),
     );
 
-    if (changed) {
-      if (typeof item.saveTx === "function") {
-        await item.saveTx();
-      } else if (typeof item.save === "function") {
-        await item.save();
+    const addedTags: string[] = [];
+
+    try {
+      for (const tag of proposed) {
+        const clean = String(tag || "").trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (!existingLower.has(lower)) {
+          item.addTag(clean);
+          existingLower.add(lower);
+          addedTags.push(clean);
+        }
       }
-      taggedCount++;
+
+      debug(
+        `Autotag item ${key}: proposed=${JSON.stringify(proposed)} added=${JSON.stringify(addedTags)}`,
+      );
+
+      if (addedTags.length > 0) {
+        if (typeof item.saveTx === "function") {
+          await item.saveTx();
+        } else if (typeof item.save === "function") {
+          await item.save();
+        }
+        updatedItemsCount++;
+        totalAddedTagsCount += addedTags.length;
+        outcomes[key] = { key, status: "added", addedTags };
+      } else {
+        outcomes[key] = { key, status: "unchanged", addedTags: [] };
+      }
+    } catch (e: any) {
+      const msg = e instanceof Error ? e.message : String(e);
+      debug(`Autotag failed saving item ${key}: ${msg}`);
+      outcomes[key] = {
+        key,
+        status: "error",
+        addedTags: [],
+        errorMessage: msg,
+      };
+      errorItemsCount++;
     }
   }
 
-  return taggedCount;
+  return {
+    updatedItemsCount,
+    totalAddedTagsCount,
+    skippedItemsCount,
+    errorItemsCount,
+    outcomes,
+  };
+}
+
+function isConfigurationError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("api key") ||
+    lower.includes("not configured") ||
+    lower.includes("no ") && lower.includes("model selected") ||
+    lower.includes("cannot connect to ollama") ||
+    lower.includes("not installed") ||
+    lower.includes("autotag settings")
+  );
 }
 
 /* =========================
-   Public entry point
+   Public entry points
    ========================= */
 
-export async function runAutotagForItems(
-  items: ItemMetadata[],
+export async function runAutotagForSelectedItems(
+  selectedItems: any[],
   win: _ZoteroTypes.MainWindow,
 ): Promise<void> {
-  const mainWin = resolveMainWindow(win);
+  const mainWin = resolveParentWindow(win);
 
-  if (!items?.length) {
-    (mainWin as any).alert?.("No items provided to Autotag.");
+  if (!selectedItems?.length) {
+    (mainWin as any).alert?.("Autotag: No items selected.");
     return;
   }
 
   const provider = getLLMProvider();
-  const customModel = getCustomModelForProvider(provider.name).trim();
-  const selectedModel = getModelForProvider(provider.name).trim();
-  const model = customModel || selectedModel || "(default)";
-  const prompt = buildPromptFromItems(items);
+  const providerCfg = getProviderConfig(provider.name);
+  const model = getActiveModelDisplay(provider.name);
 
-  (Zotero as any).debug?.(
-    `Autotag prompt sent to ${provider.name} (${model}):\n${prompt}`,
-  );
+  // Capture item references upfront so changing Zotero selection during async
+  // LLM calls or review never breaks applying tags.
+  const capturedItems = new Map<string, any>();
+  for (const item of selectedItems) {
+    if (item?.key) {
+      capturedItems.set(String(item.key), item);
+    }
+  }
 
-  const llmResult = await callLLMForTags(prompt, items);
+  const progress = openProgressDialog(mainWin, {
+    providerLabel: providerCfg.label,
+    model,
+    itemCount: selectedItems.length,
+  });
 
-  (Zotero as any).debug?.(
-    `Autotag parsed result:\n${JSON.stringify(llmResult, null, 2)}`,
-  );
+  try {
+    // Stage 1: Extract metadata & optional PDF text
+    const payload: ItemMetadata[] = [];
+    const total = selectedItems.length;
 
-  const inputKeys = items.map((x) => x.key);
-  const outputKeys = (llmResult.items || []).map((x) => x.key);
+    for (let i = 0; i < total; i++) {
+      if (progress.isCancelled()) {
+        debug("Autotag: cancelled during metadata extraction");
+        return;
+      }
 
-  (Zotero as any).debug?.(
-    `Autotag input keys: ${JSON.stringify(inputKeys)}\n` +
-    `Autotag output keys: ${JSON.stringify(outputKeys)}`,
-  );
+      const item = selectedItems[i];
+      const titlePreview = String(item?.getField?.("title") || "").slice(0, 60);
+      progress.update({
+        stage: `Extracting metadata (${i + 1} / ${total})...`,
+        detail: titlePreview || `Item ${i + 1}`,
+        percent: Math.round(((i + 1) / total) * 25),
+        indeterminate: false,
+      });
 
-  const edited = previewAndEditTags(llmResult, items, mainWin);
+      payload.push(await getItemMetadata(item));
+    }
 
-  (Zotero as any).debug?.(
-    `Autotag edited result:\n${JSON.stringify(edited, null, 2)}`,
-  );
+    if (progress.isCancelled()) {
+      debug("Autotag: cancelled before LLM call");
+      return;
+    }
 
-  const count = await applyTagsToZotero(edited);
+    // Stage 2: Build prompt & call LLM
+    const prompt = buildPromptFromItems(payload);
+    debug(`Autotag prompt sent to ${provider.name} (${model}):\n${prompt}`);
 
+    progress.update({
+      stage: `Generating tags with ${providerCfg.label}...`,
+      detail: `Waiting for ${model} (${payload.length} paper${payload.length === 1 ? "" : "s"})`,
+      indeterminate: true,
+    });
+
+    const llmResult = await callLLMForTags(prompt, payload);
+
+    if (progress.isCancelled()) {
+      debug("Autotag: cancelled while waiting for LLM response; ignoring result");
+      return;
+    }
+
+    // Stage 3: Prepare review rows
+    progress.update({
+      stage: "Preparing results...",
+      detail: `Received tags for ${llmResult.items.length} item(s)`,
+      percent: 95,
+      indeterminate: false,
+    });
+
+    debug(`Autotag parsed result:\n${JSON.stringify(llmResult, null, 2)}`);
+
+    const proposedByKey = new Map<string, string[]>();
+    for (const entry of llmResult.items || []) {
+      if (!entry?.key) continue;
+      proposedByKey.set(
+        entry.key,
+        Array.isArray(entry.tags) ? entry.tags : [],
+      );
+    }
+
+    const rows: ResultsRowInput[] = payload.map((meta) => ({
+      key: meta.key,
+      title: meta.title,
+      creators: meta.creators,
+      date: meta.date,
+      publicationTitle: meta.publicationTitle,
+      existingTags: meta.tags,
+      proposedTags: proposedByKey.get(meta.key) || [],
+    }));
+
+    const elapsedMs = progress.getElapsedMs();
+    progress.close();
+
+    // Stage 4: Open unified Results & Tag Review window
+    const resultsWin = openResultsDialog(mainWin, {
+      providerLabel: providerCfg.label,
+      model,
+      elapsedMs,
+      rows,
+      onApply: (selections) =>
+        applyReviewedTagsToZotero(selections, capturedItems, payload),
+    });
+
+    if (!resultsWin) {
+      (mainWin as any).alert?.(
+        "Autotag: Unable to open the Results review window.",
+      );
+    }
+  } catch (e: unknown) {
+    if (progress.isCancelled()) {
+      debug("Autotag: error occurred after user cancelled; suppressing UI error");
+      return;
+    }
+
+    const err = e instanceof Error ? e : new Error(String(e));
+    const message = err.message || String(e);
+    debug(`Autotag run failed: ${message}\n${err.stack || ""}`);
+    try {
+      (Zotero as any).logError?.(err);
+    } catch {
+      // ignore
+    }
+
+    progress.showError("Autotag Failed", message, {
+      showSettingsButton: isConfigurationError(message),
+    });
+  }
+}
+
+/**
+ * Legacy helper kept for compatibility if external callers invoke it directly.
+ */
+export async function runAutotagForItems(
+  items: ItemMetadata[],
+  win: _ZoteroTypes.MainWindow,
+): Promise<void> {
+  const pane = (Zotero as any).getActiveZoteroPane?.();
+  const selected = pane?.getSelectedItems?.() || [];
+  if (selected.length) {
+    await runAutotagForSelectedItems(selected, win);
+    return;
+  }
+  const mainWin = resolveParentWindow(win);
   (mainWin as any).alert?.(
-    `Autotag applied tags using ${provider.name} (${model}) to ${count} item(s).`,
+    `Autotag: Unable to locate Zotero items for ${items.length} metadata record(s).`,
   );
 }

@@ -1,5 +1,7 @@
 // src/modules/autotagPrefs.ts
 
+import { openSettingsDialog } from "./ui/settingsDialog";
+
 declare const Zotero: _ZoteroTypes.Zotero;
 declare const ChromeUtils: any;
 
@@ -76,8 +78,141 @@ const PREF_PDF_TEXT_MODE = `${PREF_BRANCH}content.pdfTextMode`;
 const PREF_PDF_TEXT_CHAR_LIMIT = `${PREF_BRANCH}content.pdfTextCharLimit`;
 
 // =========================
-// Types
+// Types & Provider Metadata
 // =========================
+
+export type ProviderId =
+  | "openai"
+  | "gemini"
+  | "deepseek"
+  | "openrouter"
+  | "local";
+
+export type ProviderConfig = {
+  id: ProviderId;
+  label: string;
+  shortLabel: string;
+  supportsApiKey: boolean;
+  supportsBaseUrl: boolean;
+  supportsCustomModel: boolean;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  presetModels: string[];
+  apiKeyPlaceholder: string;
+  baseUrlHint: string;
+};
+
+export const PROVIDER_ORDER: ProviderId[] = [
+  "openai",
+  "gemini",
+  "deepseek",
+  "openrouter",
+  "local",
+];
+
+export const PROVIDER_CONFIGS: Record<ProviderId, ProviderConfig> = {
+  openai: {
+    id: "openai",
+    label: "OpenAI",
+    shortLabel: "OpenAI",
+    supportsApiKey: true,
+    supportsBaseUrl: true,
+    supportsCustomModel: true,
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    presetModels: ["gpt-4o-mini", "gpt-3.5-turbo", "gpt-4o", "gpt-4.1", "o3"],
+    apiKeyPlaceholder: "sk-...",
+    baseUrlHint: "Leave blank for https://api.openai.com/v1",
+  },
+  gemini: {
+    id: "gemini",
+    label: "Google Gemini",
+    shortLabel: "Gemini",
+    supportsApiKey: true,
+    supportsBaseUrl: false,
+    supportsCustomModel: true,
+    defaultBaseUrl: "",
+    defaultModel: "gemini-3.6-flash",
+    presetModels: [
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.1-pro-preview",
+    ],
+    apiKeyPlaceholder: "AIza...",
+    baseUrlHint: "",
+  },
+  deepseek: {
+    id: "deepseek",
+    label: "DeepSeek",
+    shortLabel: "DeepSeek",
+    supportsApiKey: true,
+    supportsBaseUrl: true,
+    supportsCustomModel: true,
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    presetModels: ["deepseek-chat", "deepseek-reasoner"],
+    apiKeyPlaceholder: "sk-...",
+    baseUrlHint: "Leave blank for https://api.deepseek.com/v1",
+  },
+  openrouter: {
+    id: "openrouter",
+    label: "OpenRouter",
+    shortLabel: "OpenRouter",
+    supportsApiKey: true,
+    supportsBaseUrl: true,
+    supportsCustomModel: true,
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "anthropic/claude-4.6-sonnet-20260217",
+    presetModels: [
+      "anthropic/claude-4.6-sonnet-20260217",
+      "anthropic/claude-4.7-opus-20260416",
+      "openai/gpt-4o",
+      "openai/gpt-4o-mini",
+      "google/gemini-3-flash-preview-20251217",
+      "deepseek/deepseek-v4-flash-20260423",
+      "deepseek/deepseek-v4-pro-20260423",
+      "moonshotai/kimi-k2.6-20260420",
+      "tencent/hy3-preview-20260421",
+    ],
+    apiKeyPlaceholder: "sk-or-v1-...",
+    baseUrlHint: "Leave blank for https://openrouter.ai/api/v1",
+  },
+  local: {
+    id: "local",
+    label: "Local (Ollama)",
+    shortLabel: "Local (Ollama)",
+    supportsApiKey: false,
+    supportsBaseUrl: true,
+    supportsCustomModel: false,
+    defaultBaseUrl: "http://127.0.0.1:11434",
+    defaultModel: "",
+    presetModels: [],
+    apiKeyPlaceholder: "",
+    baseUrlHint:
+      "Accepts host, IP:port, or full URL (e.g. 192.168.1.100 or http://127.0.0.1:11434)",
+  },
+};
+
+export function isProviderId(value: string): value is ProviderId {
+  return value in PROVIDER_CONFIGS;
+}
+
+export function getProviderConfig(provider: string): ProviderConfig {
+  return isProviderId(provider)
+    ? PROVIDER_CONFIGS[provider]
+    : PROVIDER_CONFIGS.openai;
+}
+
+export function getActiveModelDisplay(provider?: string): string {
+  const pid = provider || getSelectedProvider();
+  const cfg = getProviderConfig(pid);
+  const custom = cfg.supportsCustomModel
+    ? getCustomModelForProvider(pid).trim()
+    : "";
+  const selected = getModelForProvider(pid).trim();
+  return custom || selected || cfg.defaultModel || "(not configured)";
+}
 
 export type PdfTextMode = "first_n_chars" | "full_text";
 
@@ -270,7 +405,9 @@ export function setModelForProvider(provider: string, model: string): void {
 // =========================
 
 export function normalizeOllamaBaseUrl(input: string): string {
-  const trimmed = String(input || "").trim().replace(/\/+$/, "");
+  const trimmed = String(input || "")
+    .trim()
+    .replace(/\/+$/, "");
   if (!trimmed) return "";
 
   if (/^https?:\/\//i.test(trimmed)) {
@@ -391,8 +528,7 @@ export function setSeedKeywords(value: string): void {
 // Final prompt
 // =========================
 
-export function getDefaultPrompt(): string {
-  return `
+const PREVIOUS_DEFAULT_PROMPT = `
 You are an assistant that reads scientific papers and assigns concise reusable tags.
 
 Rules:
@@ -420,21 +556,106 @@ Return only valid JSON.
   ]
 }
 `.trim();
+
+function normalizePromptForCompare(text: string): string {
+  return String(text || "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+}
+
+export function getDefaultPrompt(): string {
+  return `You are a scientific literature tagging assistant for Zotero. Read the provided paper metadata/content and assign 3 to 6 concise, reusable tags per paper.
+
+STRICT FORMATTING RULES:
+- Use strict Title-Case with hyphens between words (e.g., Automated-Planning, Imitation-Learning, Action-Model-Learning). Capitalize EVERY word, including after hyphens (keep standard acronyms like ROS2, KUKA, SLAM, ALOHA uppercase).
+- Every tag MUST be 1 to 3 words (maximum 2 hyphens).
+- Use ONLY ASCII letters, numbers, and hyphens (regex: ^[A-Za-z0-9-]+$). NO spaces, parentheses, periods, slashes, or special characters.
+- NEVER copy raw arXiv categories, subject codes, or conference names (e.g., strip out "(cs.RO)", "(cs.AI)", "cs.CL").
+- NO duplicate or near-synonym tags within the same paper (e.g., do NOT output both "HTN-Planning" and "Task-Network").
+
+GRANULARITY & TOPIC RULES:
+- Favor established, reusable subfield terms over hyper-specific paper jargon (e.g., use "Constraint-Satisfaction" instead of "Weighted-MAX-SAT"; use "Hierarchical-Planning" instead of "Task-Network").
+- Structure your 3 to 6 tags as:
+  1. 1-2 Broad Subfield Tags (e.g., Automated-Planning, Reinforcement-Learning, Human-Robot-Interaction, Robotics).
+  2. 2-4 Specific Problem, Method, or Platform Tags (e.g., Action-Model-Learning, Diffusion-Policy, ROS2, Franka, Unitree).
+- Only include a robot platform or middleware tag if the paper explicitly uses or evaluates on it.
+- Avoid ultra-generic umbrella terms ("Artificial-Intelligence", "Machine-Learning", "Computer-Science").
+
+SYNONYM & VOCABULARY CONTROL:
+- ALWAYS prefer tags from the PREFERRED VOCABULARY below if a concept matches, even if the paper uses a different phrasing or synonym.
+- Only invent a new tag if no preferred tag fits.
+- Standardize common synonyms, acronyms, and hardware variants:
+  - Use "Drones" instead of "UAV", "Quadrotor", or "Aerial-Robotics".
+  - Use "Vision-Language-Action" instead of "VLA" or "VLA-Models".
+  - Use "Hierarchical-Planning" instead of "HTN-Planning".
+  - Use "Task-Planning" and "Motion-Planning" instead of "TAMP".
+  - Use "ROS2" instead of "ROS-2" or "Robot-Operating-System-2".
+  - Use "Franka" instead of "Franka-Emika", "Franka-Panda", or "FR3".
+  - Use "KUKA" instead of "KUKA-iiwa", "LBR-iiwa", or "KUKA-KR".
+  - Use "Unitree" instead of "Unitree-Go1", "Unitree-Go2", "Unitree-H1", or "Unitree-G1".
+  - Use "Universal-Robots" instead of "UR5", "UR5e", "UR10", or "UR20".
+  - Use "Boston-Dynamics" instead of "Spot" or "Atlas".
+
+PREFERRED VOCABULARY (reuse these exact spellings when applicable):
+- Planning & Reasoning: Automated-Planning, Hierarchical-Planning, Task-Planning, Motion-Planning, Long-Horizon-Tasks, Action-Model-Learning, Partial-Observability, Constraint-Satisfaction, Knowledge-Representation, Search-Algorithms, Symbolic-Reasoning
+- Robot Learning & Policies: Reinforcement-Learning, Imitation-Learning, Offline-Reinforcement-Learning, Inverse-Reinforcement-Learning, Policy-Learning, Skill-Acquisition, Vision-Language-Action, Diffusion-Policy, World-Models, Sim-To-Real, Foundation-Models
+- Robotics & Control: Robotics, Robot-Control, Model-Predictive-Control, Trajectory-Optimization, Manipulation, Locomotion, Autonomous-Navigation, SLAM, Drones, Multi-Robot-Systems, Humanoid-Robots, Quadruped-Robots, Mobile-Manipulation
+- Robots, Hardware & Middleware: ROS2, ROS, KUKA, Franka, Unitree, Universal-Robots, Kinova, Fetch, Sawyer, Baxter, PR2, Pepper, NAO, TIAGo, Spot, Atlas, Digit, ALOHA, Crazyflie, TurtleBot, MuJoCo, Isaac-Sim, Gazebo
+- HRI & Cognitive Science: Human-Robot-Interaction, Shared-Autonomy, Intent-Recognition, Theory-Of-Mind, Cognitive-Science, Cognitive-Architecture, Embodied-Cognition, Decision-Making, Explainable-AI, Human-Feedback
+- Core ML & Perception: Computer-Vision, Natural-Language-Processing, Multimodal-Learning, Representation-Learning, Transfer-Learning, Meta-Learning, Self-Supervised-Learning, Active-Learning, Generative-Models, Transformers, Uncertainty-Estimation
+
+OUTPUT FORMAT:
+Return ONLY raw, valid JSON. Do not use markdown, code fences (\`\`\`), or explanations. Follow this exact schema:
+{
+  "items": [
+    {
+      "key": "<Zotero item key>",
+      "tags": ["Automated-Planning", "Hierarchical-Planning", "Action-Model-Learning", "Partial-Observability", "Constraint-Satisfaction"]
+    }
+  ]
+}`;
 }
 
 export function getFinalPrompt(): string {
   try {
     const raw = Zotero.Prefs.get(PREF_FINAL_PROMPT, true);
-    return raw == null || !String(raw).trim()
-      ? getDefaultPrompt()
-      : String(raw);
+    const normalized = normalizePromptForCompare(
+      raw == null ? "" : String(raw),
+    );
+    if (
+      !normalized ||
+      normalized === normalizePromptForCompare(PREVIOUS_DEFAULT_PROMPT)
+    ) {
+      return getDefaultPrompt();
+    }
+    return String(raw);
   } catch {
     return getDefaultPrompt();
   }
 }
 
+export function isUsingDefaultPrompt(): boolean {
+  return (
+    normalizePromptForCompare(getFinalPrompt()) ===
+    normalizePromptForCompare(getDefaultPrompt())
+  );
+}
+
 export function setFinalPrompt(value: string): void {
-  Zotero.Prefs.set(PREF_FINAL_PROMPT, value, true);
+  const normalized = normalizePromptForCompare(value);
+  if (
+    !normalized ||
+    normalized === normalizePromptForCompare(getDefaultPrompt())
+  ) {
+    // Store empty string when matching default so future built-in updates apply seamlessly.
+    Zotero.Prefs.set(PREF_FINAL_PROMPT, "", true);
+    return;
+  }
+  Zotero.Prefs.set(PREF_FINAL_PROMPT, value.trim(), true);
+}
+
+export function resetFinalPromptToDefault(): void {
+  Zotero.Prefs.set(PREF_FINAL_PROMPT, "", true);
 }
 
 // =========================
@@ -531,455 +752,9 @@ export function getPromptContentOptions(): PromptContentOptions {
 }
 
 // =========================
-// Settings dialog helpers
-// =========================
-
-function selectDialog(
-  win: _ZoteroTypes.MainWindow,
-  title: string,
-  text: string,
-  options: string[],
-  defaultIndex: number,
-): number | null {
-  if (Services?.prompt?.select) {
-    const selection: any = { value: defaultIndex };
-    const ok = Services.prompt.select(win, title, text, options, selection);
-    return ok ? Number(selection.value) : null;
-  }
-
-  const list = options.map((o, i) => `${i + 1}) ${o}`).join("\n");
-  const raw = (win as any).prompt(
-    `${title}\n\n${text}\n\n${list}\n\nEnter choice (1-${options.length}):`,
-    String(defaultIndex + 1),
-  );
-  if (raw == null) return null;
-
-  const n = Number(String(raw).trim());
-  if (!Number.isFinite(n) || n < 1 || n > options.length) return null;
-  return n - 1;
-}
-
-function promptDialog(
-  win: _ZoteroTypes.MainWindow,
-  title: string,
-  text: string,
-  initial: string,
-): string | null {
-  if (Services?.prompt?.prompt) {
-    const input: any = { value: initial };
-    const ok = Services.prompt.prompt(win, title, text, input, null, {});
-    return ok ? String(input.value ?? "") : null;
-  }
-
-  const raw = (win as any).prompt(`${title}\n\n${text}`, initial);
-  return raw == null ? null : String(raw);
-}
-
-function confirmDialog(
-  win: _ZoteroTypes.MainWindow,
-  title: string,
-  text: string,
-): boolean {
-  if (Services?.prompt?.confirm) {
-    return !!Services.prompt.confirm(win, title, text);
-  }
-  return !!(win as any).confirm(`${title}\n\n${text}`);
-}
-
-function yesNoDialog(
-  win: _ZoteroTypes.MainWindow,
-  title: string,
-  text: string,
-  currentValue: boolean,
-): boolean | null {
-  const options = ["Yes", "No"];
-  const picked = selectDialog(win, title, text, options, currentValue ? 0 : 1);
-  if (picked == null) return null;
-  return picked === 0;
-}
-
-// =========================
-// Settings dialog
+// Settings window entry point
 // =========================
 
 export function openAutotagSettings(win: _ZoteroTypes.MainWindow): void {
-  const providerLabels = ["OpenAI", "Gemini", "DeepSeek", "OpenRouter", "Local (Ollama)"];
-  const providerValues = ["openai", "gemini", "deepseek", "openrouter", "local"];
-
-  const currentProvider = getSelectedProvider();
-  const providerIndex = Math.max(providerValues.indexOf(currentProvider), 0);
-
-  const pickedProviderIndex = selectDialog(
-    win,
-    "Autotag settings",
-    "Select which LLM provider you want to use:",
-    providerLabels,
-    providerIndex,
-  );
-  if (pickedProviderIndex == null) return;
-
-  const provider = providerValues[pickedProviderIndex] || "openai";
-  setSelectedProvider(provider);
-
-  // ---------- Optional custom base URL ----------
-  if (provider === "openai" || provider === "deepseek" || provider === "openrouter") {
-    const defaultBaseUrl =
-      provider === "openai"
-        ? "https://api.openai.com/v1"
-        : provider === "deepseek"
-          ? "https://api.deepseek.com/v1"
-          : "https://openrouter.ai/api/v1";
-
-    const wantsCustomBaseUrl = yesNoDialog(
-      win,
-      "Autotag settings",
-      `Do you want to change the default API Base URL for ${provider}?\n\nDefault:\n${defaultBaseUrl}`,
-      !!getBaseUrlForProvider(provider).trim(),
-    );
-    if (wantsCustomBaseUrl == null) return;
-
-    if (wantsCustomBaseUrl) {
-      const rawBaseUrl = promptDialog(
-        win,
-        "Autotag settings",
-        `Enter the API Base URL for ${provider}:`,
-        getBaseUrlForProvider(provider).trim() || defaultBaseUrl,
-      );
-      if (rawBaseUrl == null) return;
-      setBaseUrlForProvider(provider, rawBaseUrl.trim());
-    } else {
-      setBaseUrlForProvider(provider, "");
-    }
-  } else if (provider === "local") {
-    const defaultOllamaUrl = "http://127.0.0.1:11434";
-    const savedOllamaUrl = getBaseUrlForProvider("local").trim();
-
-    const rawOllamaUrl = promptDialog(
-      win,
-      "Autotag settings",
-      "Enter the Ollama server IP or URL (default: http://127.0.0.1:11434):\n\n" +
-        "Examples:\n" +
-        "- 192.168.1.100\n" +
-        "- 192.168.1.100:11434\n" +
-        "- http://192.168.1.100:11434\n\n" +
-        "Leave empty to use the local default.",
-      savedOllamaUrl || defaultOllamaUrl,
-    );
-    if (rawOllamaUrl == null) return;
-
-    const normalized = normalizeOllamaBaseUrl(rawOllamaUrl);
-    if (!normalized || normalized === defaultOllamaUrl) {
-      setBaseUrlForProvider("local", "");
-    } else {
-      setBaseUrlForProvider("local", normalized);
-    }
-  }
-
-  // ---------- Model selection ----------
-  let modelOptions: string[] = [];
-  let defaultModel = "";
-
-  switch (provider) {
-    case "openai":
-      modelOptions = ["gpt-4o-mini", "gpt-3.5-turbo", "gpt-4o", "gpt-4.1", "o3"];
-      defaultModel = "gpt-4o-mini";
-      break;
-
-    case "gemini":
-      modelOptions = [
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-pro-preview",
-      ];
-      defaultModel = "gemini-3.6-flash";
-      break;
-
-    case "deepseek":
-      modelOptions = ["deepseek-chat", "deepseek-reasoner"];
-      defaultModel = "deepseek-chat";
-      break;
-
-    case "openrouter":
-      modelOptions = [
-        "anthropic/claude-4.6-sonnet-20260217",
-        "anthropic/claude-4.7-opus-20260416",
-        "openai/gpt-4o",
-        "openai/gpt-4o-mini",
-        "google/gemini-3-flash-preview-20251217",
-        "deepseek/deepseek-v4-flash-20260423",
-        "deepseek/deepseek-v4-pro-20260423",
-        "moonshotai/kimi-k2.6-20260420",
-        "tencent/hy3-preview-20260421",
-      ];
-      defaultModel = "anthropic/claude-4.6-sonnet-20260217";
-      break;
-
-    case "local":
-      defaultModel = "";
-      break;
-  }
-
-  let selectedModel = "";
-  let selectedCustomModel = "";
-
-  if (provider === "local") {
-    const raw = promptDialog(
-      win,
-      "Autotag settings",
-      "Enter the local model name exactly as shown by `ollama list`:",
-      getModelForProvider("local") || "",
-    );
-    if (raw == null) return;
-    selectedModel = raw.trim();
-  } else {
-    const supportsCustomModel =
-      provider === "openai" ||
-      provider === "gemini" ||
-      provider === "deepseek" ||
-      provider === "openrouter";
-    const modelOptionsWithOther = supportsCustomModel
-      ? [...modelOptions, "Other (enter custom model ID)"]
-      : modelOptions;
-
-    const savedCustomModel =
-      supportsCustomModel ? getCustomModelForProvider(provider).trim() : "";
-
-    const currentModel =
-      savedCustomModel || getModelForProvider(provider) || defaultModel;
-
-    let modelIndex = modelOptions.indexOf(currentModel);
-    if (modelIndex < 0 && supportsCustomModel && savedCustomModel) {
-      modelIndex = modelOptionsWithOther.length - 1;
-    }
-    if (modelIndex < 0) {
-      modelIndex = 0;
-    }
-
-    const pickedModelIndex = selectDialog(
-      win,
-      "Autotag settings",
-      "Select the model you want to use:",
-      modelOptionsWithOther,
-      modelIndex,
-    );
-    if (pickedModelIndex == null) return;
-
-    if (supportsCustomModel && pickedModelIndex === modelOptionsWithOther.length - 1) {
-      const rawCustom = promptDialog(
-        win,
-        "Autotag settings",
-        `Enter the custom model ID for ${provider}:`,
-        savedCustomModel,
-      );
-      if (rawCustom == null) return;
-
-      selectedCustomModel = rawCustom.trim();
-      if (!selectedCustomModel) {
-        throw new Error("Custom model ID cannot be empty.");
-      }
-
-      selectedModel = defaultModel || modelOptions[0] || "";
-    } else {
-      selectedModel = modelOptionsWithOther[pickedModelIndex] || "";
-      selectedCustomModel = "";
-    }
-  }
-
-  if (selectedModel) {
-    setModelForProvider(provider, selectedModel);
-  }
-
-  if (
-    provider === "openai" ||
-    provider === "gemini" ||
-    provider === "deepseek" ||
-    provider === "openrouter"
-  ) {
-    setCustomModelForProvider(provider, selectedCustomModel);
-  }
-
-  // ---------- API key ----------
-  if (provider !== "local") {
-    const raw = promptDialog(
-      win,
-      "Autotag settings",
-      `Enter your ${provider.toUpperCase()} API key:`,
-      getApiKeyForProvider(provider),
-    );
-    if (raw != null) {
-      setApiKeyForProvider(provider, raw.trim());
-    }
-  }
-
-  const includeTitle = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send paper titles to the LLM?",
-    getIncludeTitle(),
-  );
-  if (includeTitle == null) return;
-  setIncludeTitle(includeTitle);
-
-  const includeCreators = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send authors/creators to the LLM?",
-    getIncludeCreators(),
-  );
-  if (includeCreators == null) return;
-  setIncludeCreators(includeCreators);
-
-  const includePublicationTitle = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send publication/journal title to the LLM?",
-    getIncludePublicationTitle(),
-  );
-  if (includePublicationTitle == null) return;
-  setIncludePublicationTitle(includePublicationTitle);
-
-  const includeDate = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send publication date to the LLM?",
-    getIncludeDate(),
-  );
-  if (includeDate == null) return;
-  setIncludeDate(includeDate);
-
-  const includeExistingTags = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send existing Zotero tags to the LLM?",
-    getIncludeExistingTags(),
-  );
-  if (includeExistingTags == null) return;
-  setIncludeExistingTags(includeExistingTags);
-
-  const includeAbstract = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send abstract text to the LLM?",
-    getIncludeAbstract(),
-  );
-  if (includeAbstract == null) return;
-  setIncludeAbstract(includeAbstract);
-
-  const includePdfText = yesNoDialog(
-    win,
-    "Autotag settings",
-    "Send extracted PDF text to the LLM when available?",
-    getIncludePdfText(),
-  );
-  if (includePdfText == null) return;
-  setIncludePdfText(includePdfText);
-
-  if (includePdfText) {
-    const modeOptions = [
-      "First N characters of extracted PDF text",
-      "Full extracted PDF text",
-    ];
-    const currentMode = getPdfTextMode();
-    const modeIndex = currentMode === "full_text" ? 1 : 0;
-
-    const pickedModeIndex = selectDialog(
-      win,
-      "Autotag settings",
-      "Choose how much extracted PDF text to send:",
-      modeOptions,
-      modeIndex,
-    );
-    if (pickedModeIndex == null) return;
-
-    const mode: PdfTextMode =
-      pickedModeIndex === 1 ? "full_text" : "first_n_chars";
-    setPdfTextMode(mode);
-
-    if (mode === "first_n_chars") {
-      const rawLimit = promptDialog(
-        win,
-        "Autotag settings",
-        "Enter the number of characters of extracted PDF text to send per item:",
-        String(getPdfTextCharLimit()),
-      );
-      if (rawLimit == null) return;
-
-      const parsedLimit = Number(String(rawLimit).trim());
-      setPdfTextCharLimit(
-        Number.isFinite(parsedLimit) && parsedLimit > 0
-          ? Math.floor(parsedLimit)
-          : 4000,
-      );
-    }
-  }
-
-  const seedsRaw = promptDialog(
-    win,
-    "Autotag settings",
-    "Optional seed keywords as comma separated list:",
-    getSeedKeywords(),
-  );
-  if (seedsRaw != null) {
-    setSeedKeywords(seedsRaw.trim());
-  }
-
-  const promptRaw = promptDialog(
-    win,
-    "Autotag settings",
-    "Edit the prompt Autotag sends to the LLM.\n\n" +
-    "This prompt will be reused for all future runs.",
-    getFinalPrompt(),
-  );
-  if (promptRaw != null) {
-    setFinalPrompt(promptRaw.trim());
-  }
-
-  const summary = getPromptContentOptions();
-  const pdfSummary = summary.includePdfText
-    ? summary.pdfTextMode === "full_text"
-      ? "enabled (full text)"
-      : `enabled (${summary.pdfTextCharLimit} chars)`
-    : "disabled";
-
-  const baseUrlSummary =
-    provider === "openai" ||
-    provider === "deepseek" ||
-    provider === "openrouter" ||
-    provider === "local"
-      ? getBaseUrlForProvider(provider).trim() ||
-        (provider === "local"
-          ? "(default: http://127.0.0.1:11434)"
-          : "(default)")
-      : "(not applicable)";
-
-  const customModelSummary =
-    provider === "openai" || provider === "deepseek" || provider === "openrouter"
-      ? getCustomModelForProvider(provider).trim() || "(none)"
-      : "(not applicable)";
-
-  const actualModel =
-    customModelSummary !== "(none)" && customModelSummary !== "(not applicable)"
-      ? customModelSummary
-      : selectedModel || "(unchanged)";
-
-  confirmDialog(
-    win,
-    "Autotag settings saved",
-    [
-      `Provider: ${provider}`,
-      `Model: ${actualModel}`,
-      `Custom API Base URL: ${baseUrlSummary}`,
-      `Custom Model ID: ${customModelSummary}`,
-      "",
-      "Content sent to LLM:",
-      `- title: ${summary.includeTitle ? "yes" : "no"}`,
-      `- creators: ${summary.includeCreators ? "yes" : "no"}`,
-      `- publication title: ${summary.includePublicationTitle ? "yes" : "no"}`,
-      `- date: ${summary.includeDate ? "yes" : "no"}`,
-      `- existing tags: ${summary.includeExistingTags ? "yes" : "no"}`,
-      `- abstract: ${summary.includeAbstract ? "yes" : "no"}`,
-      `- PDF text: ${pdfSummary}`,
-    ].join("\n"),
-  );
+  openSettingsDialog(win);
 }

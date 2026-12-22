@@ -1,0 +1,363 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Autotag Settings</title>
+    <link rel="stylesheet" href="chrome://autotag/content/ui/dialogs.css" />
+    <script src="chrome://autotag/content/ui/dialogBootstrap.js"></script>
+  </head>
+  <body>
+    <div class="at-shell">
+      <header class="at-header">
+        <div class="at-header-brand">
+          <img
+            class="at-brand-icon"
+            src="chrome://autotag/content/icons/Jesse.png"
+            alt="Autotag"
+          />
+          <div>
+            <h1 class="at-title">Autotag Settings</h1>
+            <p class="at-subtitle">
+              Configure your LLM provider, metadata fields, and tagging prompt.
+            </p>
+          </div>
+        </div>
+        <div class="at-header-badges">
+          <span id="at-active-summary" class="at-badge at-badge-accent"></span>
+        </div>
+      </header>
+
+      <nav class="at-tabs" role="tablist">
+        <button
+          type="button"
+          class="at-tab-btn is-active"
+          data-tab="provider"
+          role="tab"
+        >
+          Provider &amp; Model
+        </button>
+        <button
+          type="button"
+          class="at-tab-btn"
+          data-tab="content"
+          role="tab"
+        >
+          Paper Content
+        </button>
+        <button
+          type="button"
+          class="at-tab-btn"
+          data-tab="prompt"
+          role="tab"
+        >
+          Prompt &amp; Keywords
+        </button>
+      </nav>
+
+      <main class="at-body">
+        <!-- Tab 1: Provider & Model -->
+        <section
+          id="tab-provider"
+          class="at-tab-panel is-active"
+          role="tabpanel"
+        >
+          <div class="at-card">
+            <div class="at-card-header">
+              <h2 class="at-card-title">LLM Provider</h2>
+              <span class="at-hint" style="margin: 0;">
+                Green dot indicates a configured provider
+              </span>
+            </div>
+            <div id="at-provider-grid" class="at-provider-grid"></div>
+          </div>
+
+          <div class="at-card">
+            <div class="at-card-header">
+              <h2 id="at-provider-card-title" class="at-card-title">
+                Provider Configuration
+              </h2>
+              <span id="at-key-badge" class="at-badge"></span>
+            </div>
+
+            <!-- API Key (cloud providers) -->
+            <div id="at-apikey-field" class="at-field">
+              <div class="at-field-label-row">
+                <label class="at-label" for="at-apikey-input">API Key</label>
+              </div>
+              <div class="at-input-row">
+                <input
+                  id="at-apikey-input"
+                  class="at-input"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button
+                  id="at-apikey-toggle"
+                  type="button"
+                  class="at-btn at-btn-sm"
+                >
+                  Show
+                </button>
+              </div>
+            </div>
+
+            <!-- Model selection (cloud providers) -->
+            <div id="at-cloud-model-field" class="at-field">
+              <label class="at-label" for="at-model-select">Model</label>
+              <select id="at-model-select" class="at-select"></select>
+            </div>
+
+            <div id="at-custom-model-field" class="at-field is-hidden">
+              <label class="at-label" for="at-custom-model-input">
+                Custom Model ID
+              </label>
+              <input
+                id="at-custom-model-input"
+                class="at-input"
+                type="text"
+                placeholder="e.g., gpt-4.1-mini or gemini-2.5-flash"
+                spellcheck="false"
+              />
+            </div>
+
+            <!-- Model selection (local Ollama) -->
+            <div id="at-local-model-field" class="at-field is-hidden">
+              <div class="at-field-label-row">
+                <label class="at-label" for="at-local-model-input">
+                  Ollama Model Name
+                </label>
+                <button
+                  id="at-ollama-fetch-btn"
+                  type="button"
+                  class="at-btn at-btn-sm"
+                >
+                  Fetch Installed Models
+                </button>
+              </div>
+              <input
+                id="at-local-model-input"
+                class="at-input"
+                type="text"
+                placeholder="e.g., llama3.1:8b or qwen3:8b (as shown by ollama list)"
+                spellcheck="false"
+              />
+              <select
+                id="at-ollama-model-picker"
+                class="at-select is-hidden"
+                style="margin-top: 6px;"
+              ></select>
+            </div>
+
+            <!-- Base URL / Ollama Server -->
+            <div id="at-baseurl-field" class="at-field">
+              <div class="at-field-label-row">
+                <label
+                  id="at-baseurl-label"
+                  class="at-label"
+                  for="at-baseurl-input"
+                >
+                  API Base URL (Optional)
+                </label>
+                <div class="at-input-row" style="gap: 10px;">
+                  <button
+                    id="at-ollama-test-btn"
+                    type="button"
+                    class="at-btn at-btn-sm is-hidden"
+                  >
+                    Test Connection
+                  </button>
+                  <button
+                    id="at-baseurl-reset"
+                    type="button"
+                    class="at-btn-link"
+                  >
+                    Use default
+                  </button>
+                </div>
+              </div>
+              <input
+                id="at-baseurl-input"
+                class="at-input"
+                type="text"
+                spellcheck="false"
+              />
+              <p id="at-baseurl-hint" class="at-hint"></p>
+              <div id="at-ollama-status" class="at-status-line"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Paper Content -->
+        <section id="tab-content" class="at-tab-panel" role="tabpanel">
+          <div class="at-card">
+            <div class="at-card-header">
+              <h2 class="at-card-title">Metadata Sent to LLM</h2>
+            </div>
+            <div class="at-check-grid">
+              <label class="at-check-item">
+                <input id="at-inc-title" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Title</span>
+                  <span class="at-check-desc">Paper title</span>
+                </span>
+              </label>
+
+              <label class="at-check-item">
+                <input id="at-inc-abstract" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Abstract</span>
+                  <span class="at-check-desc">Abstract text when available</span>
+                </span>
+              </label>
+
+              <label class="at-check-item">
+                <input id="at-inc-creators" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Authors / Creators</span>
+                  <span class="at-check-desc">Author names list</span>
+                </span>
+              </label>
+
+              <label class="at-check-item">
+                <input id="at-inc-pub" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Publication / Journal</span>
+                  <span class="at-check-desc">Journal or venue name</span>
+                </span>
+              </label>
+
+              <label class="at-check-item">
+                <input id="at-inc-date" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Date</span>
+                  <span class="at-check-desc">Publication date</span>
+                </span>
+              </label>
+
+              <label class="at-check-item">
+                <input id="at-inc-tags" type="checkbox" />
+                <span>
+                  <span class="at-check-title">Existing Tags</span>
+                  <span class="at-check-desc">Tags already on the item</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="at-card">
+            <div class="at-card-header">
+              <h2 class="at-card-title">Attachment / PDF Text</h2>
+            </div>
+            <label class="at-check-item">
+              <input id="at-inc-pdf" type="checkbox" />
+              <span>
+                <span class="at-check-title">
+                  Include extracted PDF / HTML attachment text
+                </span>
+                <span class="at-check-desc">
+                  Improves tagging accuracy when abstracts are missing or brief.
+                </span>
+              </span>
+            </label>
+
+            <div id="at-pdf-options" class="at-subpanel is-hidden">
+              <label class="at-radio-row">
+                <input
+                  id="at-pdf-mode-limit"
+                  type="radio"
+                  name="pdfTextMode"
+                  value="first_n_chars"
+                />
+                <span>Send first</span>
+                <input
+                  id="at-pdf-char-limit"
+                  class="at-input at-input-sm"
+                  type="number"
+                  min="100"
+                  step="500"
+                />
+                <span>characters per paper</span>
+              </label>
+
+              <label class="at-radio-row">
+                <input
+                  id="at-pdf-mode-full"
+                  type="radio"
+                  name="pdfTextMode"
+                  value="full_text"
+                />
+                <span>Send full extracted text</span>
+              </label>
+              <p class="at-hint">
+                Sending full PDF text for multiple papers increases latency and
+                token usage.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Prompt & Keywords -->
+        <section id="tab-prompt" class="at-tab-panel" role="tabpanel">
+          <div class="at-card">
+            <div class="at-field">
+              <label class="at-label" for="at-seed-keywords">
+                Seed Keywords (Optional)
+              </label>
+              <input
+                id="at-seed-keywords"
+                class="at-input"
+                type="text"
+                placeholder="Comma-separated preferred tags, e.g., Automated-Planning, ROS2, Franka"
+              />
+              <p class="at-hint">
+                Appended to the prompt as extra preferred vocabulary when set.
+              </p>
+            </div>
+          </div>
+
+          <div class="at-card at-card-grow">
+            <div class="at-card-header">
+              <div class="at-input-row" style="gap: 8px;">
+                <h2 class="at-card-title">Tagging Prompt</h2>
+                <span id="at-prompt-badge" class="at-badge"></span>
+              </div>
+              <div class="at-input-row" style="gap: 10px;">
+                <span id="at-prompt-chars" class="at-hint" style="margin: 0;"></span>
+                <button
+                  id="at-prompt-reset"
+                  type="button"
+                  class="at-btn at-btn-sm"
+                >
+                  Reset to Default
+                </button>
+              </div>
+            </div>
+            <textarea
+              id="at-prompt-textarea"
+              class="at-textarea"
+              spellcheck="false"
+            ></textarea>
+          </div>
+        </section>
+      </main>
+
+      <footer class="at-footer">
+        <div id="at-footer-status" class="at-footer-status"></div>
+        <div class="at-footer-actions">
+          <button id="at-cancel-btn" type="button" class="at-btn">
+            Cancel
+          </button>
+          <button
+            id="at-save-btn"
+            type="button"
+            class="at-btn at-btn-primary"
+          >
+            Save Settings
+          </button>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

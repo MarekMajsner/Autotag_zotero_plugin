@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Autotag Results — Review &amp; Apply</title>
+    <link rel="stylesheet" href="chrome://autotag/content/ui/dialogs.css" />
+    <script src="chrome://autotag/content/ui/dialogBootstrap.js"></script>
+  </head>
+  <body>
+    <div class="at-shell">
+      <header class="at-header">
+        <div class="at-header-brand">
+          <img
+            class="at-brand-icon"
+            src="chrome://autotag/content/icons/Jesse.png"
+            alt="Autotag"
+          />
+          <div>
+            <h1 id="at-results-title" class="at-title">
+              Review Proposed Tags
+            </h1>
+            <p id="at-results-subtitle" class="at-subtitle"></p>
+          </div>
+        </div>
+        <div class="at-header-badges">
+          <span id="at-results-model-badge" class="at-badge at-badge-accent"></span>
+          <span id="at-results-time-badge" class="at-badge"></span>
+        </div>
+      </header>
+
+      <div id="at-results-toolbar" class="at-toolbar">
+        <div class="at-toolbar-left">
+          <label class="at-radio-row" style="cursor: pointer;">
+            <input id="at-select-all" type="checkbox" />
+            <span style="font-weight: 500;">Select all papers</span>
+          </label>
+          <span id="at-toolbar-hint" class="at-hint" style="margin: 0;">
+            Click × to remove a tag or type to add one
+          </span>
+        </div>
+        <input
+          id="at-filter-input"
+          class="at-input at-search-input"
+          type="search"
+          placeholder="Filter papers or tags..."
+        />
+      </div>
+
+      <main class="at-body">
+        <div id="at-summary-banner" class="at-summary-banner">
+          <span id="at-summary-text"></span>
+          <span id="at-summary-badge" class="at-badge at-badge-success"></span>
+        </div>
+
+        <div id="at-paper-list" class="at-paper-list"></div>
+      </main>
+
+      <footer class="at-footer">
+        <div id="at-results-footer-status" class="at-footer-status"></div>
+        <div class="at-footer-actions">
+          <button id="at-results-cancel-btn" type="button" class="at-btn">
+            Cancel
+          </button>
+          <button
+            id="at-results-apply-btn"
+            type="button"
+            class="at-btn at-btn-primary"
+          >
+            Apply Tags
+          </button>
+          <button
+            id="at-results-done-btn"
+            type="button"
+            class="at-btn at-btn-primary is-hidden"
+          >
+            Done
+          </button>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

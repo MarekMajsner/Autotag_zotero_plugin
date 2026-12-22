@@ -3,6 +3,7 @@
 import type { LLMProvider } from "./LLMProvider";
 import {
   getApiKeyForProvider,
+  getCustomModelForProvider,
   getModelForProvider,
 } from "../autotagPrefs";
 
@@ -17,7 +18,9 @@ export const GeminiProvider: LLMProvider = {
       throw new Error("Gemini API key not configured");
     }
 
-    const model = getModelForProvider("gemini").trim();
+    const customModel = getCustomModelForProvider("gemini").trim();
+    const selectedModel = getModelForProvider("gemini").trim();
+    const model = customModel || selectedModel;
     if (!model) {
       throw new Error(
         "No Gemini model selected. Open Autotag settings and choose a model.",
